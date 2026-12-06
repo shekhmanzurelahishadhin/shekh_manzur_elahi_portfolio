@@ -28,6 +28,31 @@ window.PROJECT_DATA = [
     links: []
   },
   {
+    key: 'nextpos',
+    cat: 'nextjs react laravel fullstack',
+    tone: 'pb-3',
+    icon: 'fa-cash-register',
+    img: 'assets/img/projects/next-pos.jpg',
+    title: 'Next POS — Auto Parts POS & Accounting',
+    blurb: 'A point-of-sale and accounting system for auto parts shops — purchase, sales, inventory, accounting and reports for many companies and stores, on a Laravel 12 API with a Next.js 15 frontend.',
+    chips: ['Laravel 12', 'Next.js 15', 'TypeScript', 'Sanctum', 'Tailwind 4'],
+    role: 'Full Stack Developer · Laravel 12 + Next.js 15',
+    desc: 'A point-of-sale and accounting system for auto parts shops, covering purchase, sales, inventory, accounting and reports across many companies and stores. Every voucher — purchase, sale, return, payment or receipt — updates the stock and posts its journal entry, so the accounting reports are always up to date.',
+    points: [
+      'Laravel 12 REST API under /api/v1 with Sanctum bearer tokens, paired with a Next.js 15 App Router frontend in React 19 and TypeScript',
+      'Purchases: local and import purchases, approval that brings stock in and posts the purchase journal, returns, supplier payments and supplier ledger reports',
+      'Sales: barcode-based sales form with cash or due, due-limit check, discount and VAT %, approval that takes stock out and locks the order, plus quotations, returns and money receipts',
+      'Inventory: stock per store and location, stock transfers, assemble and disassemble, barcode labels, short-list orders and inventory audits',
+      'Accounting: chart of accounts tree, cash, bank, contra and journal vouchers with balanced debit and credit, cheque books and cost centres',
+      'Reports include Profit & Loss, Balance Sheet, Trial Balance, Day Book, ledgers and stock reports, each with print and Excel',
+      'Every list page has column search, paging and Copy / CSV / Excel / PDF export via TanStack Table',
+      'Roles and permissions with spatie/laravel-permission, checked in every API controller, with company users seeing only their own company\'s data',
+      'Voucher numbers built from a configurable prefix, month code and year code'
+    ],
+    stack: ['Laravel 12', 'PHP 8.2', 'Next.js 15', 'React 19', 'TypeScript', 'Sanctum', 'Spatie Permission', 'MySQL', 'Tailwind CSS 4', 'TanStack Table'],
+    links: [{ href: 'https://github.com/shekhmanzurelahishadhin/next_pos', icon: 'fab fa-github', label: 'GitHub' }]
+  },
+  {
     key: 'resumematch',
     cat: 'ai nextjs react laravel fullstack',
     tone: 'pb-9',
