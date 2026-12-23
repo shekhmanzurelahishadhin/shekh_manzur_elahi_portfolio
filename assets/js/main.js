@@ -6,8 +6,10 @@
 
   /* ========================================================
      THEME
-     The hero and footer are always dark; the theme only
-     switches the content sheet between white and navy.
+     The hero, projects band and footer are always dark; the
+     theme switches the content sheet between light and navy.
+     Where supported, the new theme opens as a circle from the
+     toggle button (View Transitions).
      ======================================================== */
   const themeToggle = document.getElementById('themeToggle');
 
@@ -20,8 +22,17 @@
   try { stored = localStorage.getItem('sme-theme'); } catch (e) {}
   applyTheme(stored || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 
+  const canVT = !!document.startViewTransition && !reduceMotion;
   if (themeToggle) themeToggle.addEventListener('click', () => {
-    applyTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+    const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    if (!canVT) { applyTheme(next); return; }
+    const r = themeToggle.getBoundingClientRect();
+    root.style.setProperty('--vx', (r.left + r.width / 2) + 'px');
+    root.style.setProperty('--vy', (r.top + r.height / 2) + 'px');
+    root.classList.add('vt-theme');
+    const vt = document.startViewTransition(() => applyTheme(next));
+    vt.ready.catch(() => {});
+    vt.finished.catch(() => {}).then(() => root.classList.remove('vt-theme'));
   });
 
   /* ========================================================
@@ -60,7 +71,7 @@
     list.innerHTML = '';
     items.forEach((p, i) => {
       const card = document.createElement('article');
-      card.className = 'proj-card reveal';
+      card.className = 'proj-card lit-card reveal';
       card.style.setProperty('--i', i);
       card.dataset.cat = p.cat;
       card.dataset.key = p.key;
@@ -111,197 +122,188 @@
   })();
 
   /* ========================================================
-     3D BACKGROUND (three.js) — developer icons in outline
+     LIVE SCHEMA (canvas behind the hero)
+     Tables on a grid, joined by right-angled relation lines.
+     Pulses travel the lines; a table row lights up when one
+     arrives. Lines brighten near the cursor. Only runs while
+     the hero is on screen.
      ======================================================== */
-  function initScene() {
-    if (typeof THREE === 'undefined') return;
+  (function schemaCanvas() {
     const canvas = document.getElementById('bg-canvas');
-    if (!canvas) return;
-    let renderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: true });
-    } catch (e) { return; }
+    const host = document.querySelector('.hero, .page-hero, .nf');
+    const ctx = canvas && canvas.getContext && canvas.getContext('2d');
+    if (!ctx || !host) return;
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    const CELL = 40, POP = '45,212,191', LINE = '148,163,184';
+    // [x, y] as a share of the area, then number of rows
+    const WIDE = [[0.015, 0.1, 3], [0.3, 0.02, 2], [0.56, 0.03, 2], [0.9, 0.08, 3], [0.53, 0.8, 3], [0.34, 0.93, 2], [0.01, 0.84, 3], [0.6, 0.84, 2], [0.93, 0.66, 4]];
+    const SMALL = [[0.62, 0.05, 3], [0.02, 0.4, 2], [0.7, 0.46, 3], [0.03, 0.72, 4], [0.76, 0.86, 2]];
+    const LINKS_W = [[0, 1], [1, 2], [2, 3], [2, 4], [4, 5], [5, 6], [4, 7], [7, 8], [3, 8], [0, 6]];
+    const LINKS_S = [[0, 1], [0, 2], [1, 3], [2, 4], [3, 4]];
+    let W = 0, H = 0, wide = true, nodes = [], links = [], pulses = [];
+    let mx = -9999, my = -9999, px = 0, py = 0;
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
-    camera.position.z = 14;
-
-    const group = new THREE.Group();
-    scene.add(group);
-
-    const V = (x, y, z) => new THREE.Vector3(x, y, z || 0);
-    const geoOf = (pts) => new THREE.BufferGeometry().setFromPoints(pts);
-    const poly = (arr, closed) => {
-      const out = [];
-      for (let i = 0; i < arr.length - 1; i++) out.push(V(arr[i][0], arr[i][1]), V(arr[i + 1][0], arr[i + 1][1]));
-      if (closed) out.push(V(arr[arr.length - 1][0], arr[arr.length - 1][1]), V(arr[0][0], arr[0][1]));
-      return out;
-    };
-    const circle = (cx, cy, r, seg) => {
-      const a = [];
-      for (let i = 0; i < (seg || 20); i++) { const t = (i / (seg || 20)) * Math.PI * 2; a.push([cx + Math.cos(t) * r, cy + Math.sin(t) * r]); }
-      return poly(a, true);
-    };
-    const rect = (x, y, w, h) => poly([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], true);
-    const ringY = (r, y, seg) => {
+    function route(a, b) {
+      // leave from the side facing the other table, turn at the midpoint
       const pts = [];
-      for (let i = 0; i < seg; i++) {
-        const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
-        pts.push(V(Math.cos(a0) * r, y, Math.sin(a0) * r), V(Math.cos(a1) * r, y, Math.sin(a1) * r));
-      }
-      return pts;
-    };
-
-    const code = [
-      ...poly([[-0.35, 0.45], [-0.85, 0], [-0.35, -0.45]]),
-      ...poly([[0.18, 0.55], [-0.18, -0.55]]),
-      ...poly([[0.35, 0.45], [0.85, 0], [0.35, -0.45]])
-    ];
-    const brace = [[-0.25, 0.75], [-0.4, 0.68], [-0.45, 0.5], [-0.45, 0.15], [-0.55, 0.03], [-0.7, 0], [-0.55, -0.03], [-0.45, -0.15], [-0.45, -0.5], [-0.4, -0.68], [-0.25, -0.75]];
-    const braces = [...poly(brace), ...poly(brace.map(([x, y]) => [-x, y]))];
-    const terminal = [
-      ...rect(-0.95, -0.62, 1.9, 1.24),
-      ...poly([[-0.95, 0.38], [0.95, 0.38]]),
-      ...circle(-0.78, 0.5, 0.05, 10), ...circle(-0.62, 0.5, 0.05, 10), ...circle(-0.46, 0.5, 0.05, 10),
-      ...poly([[-0.7, 0.12], [-0.42, -0.08], [-0.7, -0.28]]),
-      ...poly([[-0.3, -0.3], [0.1, -0.3]])
-    ];
-    const branchCurve = [];
-    for (let i = 0; i <= 10; i++) { const t = i / 10; branchCurve.push([-0.4 + 0.85 * t, -0.3 + 0.36 * (1 - Math.pow(1 - t, 2))]); }
-    const git = [
-      ...circle(-0.4, -0.72, 0.15), ...circle(-0.4, 0.72, 0.15), ...circle(0.45, 0.21, 0.15),
-      ...poly([[-0.4, -0.57], [-0.4, 0.57]]),
-      ...poly(branchCurve)
-    ];
-    const db = [...ringY(0.62, 0.55, 40), ...ringY(0.62, 0, 40), ...ringY(0.62, -0.55, 40)];
-    [0, 1, 2, 3].forEach((k) => { const a = k * Math.PI / 2; db.push(V(Math.cos(a) * 0.62, 0.55, Math.sin(a) * 0.62), V(Math.cos(a) * 0.62, -0.55, Math.sin(a) * 0.62)); });
-    const server = [];
-    [0.3, -0.2, -0.7].forEach((y) => {
-      server.push(...rect(-0.8, y, 1.6, 0.4));
-      server.push(...circle(0.5, y + 0.2, 0.05, 10), ...circle(0.64, y + 0.2, 0.05, 10));
-      server.push(...poly([[-0.62, y + 0.2], [-0.1, y + 0.2]]));
-    });
-    const browser = [
-      ...rect(-0.95, -0.65, 1.9, 1.3),
-      ...poly([[-0.95, 0.4], [0.95, 0.4]]),
-      ...circle(-0.8, 0.52, 0.05, 10), ...circle(-0.66, 0.52, 0.05, 10), ...circle(-0.52, 0.52, 0.05, 10),
-      ...rect(-0.35, 0.47, 1.1, 0.1),
-      ...poly([[-0.75, 0.15], [0.3, 0.15]]), ...poly([[-0.75, -0.08], [0.6, -0.08]]), ...poly([[-0.75, -0.31], [0.1, -0.31]])
-    ];
-    const gearPts = [];
-    const TEETH = 8;
-    for (let i = 0; i < TEETH * 4; i++) {
-      const a = (i / (TEETH * 4)) * Math.PI * 2;
-      const r = (i % 4 === 0 || i % 4 === 1) ? 0.72 : 0.56;
-      gearPts.push([Math.cos(a) * r, Math.sin(a) * r]);
-    }
-    const gear = [...poly(gearPts, true), ...circle(0, 0, 0.22, 24)];
-
-    const icons = [
-      [code, false], [db, true], [terminal, false], [braces, false],
-      [git, false], [server, false], [browser, false], [gear, false]
-    ];
-    const COLORS = [0x8f7dff, 0x6a55ff, 0xb3a6ff, 0x7b66ff];
-
-    const shapes = [];
-    const positions = [
-      [-9.5, 3.8, -9], [9.0, 2.8, -8], [-7.2, -4.2, -10], [7.8, -3.8, -9],
-      [-2.6, 5.4, -12], [3.2, -5.6, -11], [-11.5, -0.4, -12], [11.5, 0.2, -11]
-    ];
-
-    positions.forEach((p, i) => {
-      const [pts, spins] = icons[i % icons.length];
-      const mat = new THREE.LineBasicMaterial({ transparent: true, opacity: 0.3, color: COLORS[i % COLORS.length] });
-      const mesh = new THREE.LineSegments(geoOf(pts), mat);
-      mesh.position.set(p[0], p[1], p[2]);
-      mesh.scale.setScalar(1.1);
-      if (spins) {
-        mesh.rotation.set(0.35, Math.random() * Math.PI, 0);
-        mesh.userData.spin = { x: 0, y: 0.0028 };
+      if (Math.abs(a.x - b.x) < a.w) {
+        const top = a.y < b.y ? a : b, bot = a.y < b.y ? b : a;
+        pts.push([top.x + 20, top.y + top.h], [top.x + 20, (top.y + top.h + bot.y) / 2], [bot.x + 40, (top.y + top.h + bot.y) / 2], [bot.x + 40, bot.y]);
       } else {
-        mesh.userData.sway = true;
-        mesh.rotation.z = (Math.random() - 0.5) * 0.25;
+        const l = a.x < b.x ? a : b, r = a.x < b.x ? b : a;
+        const mid = Math.round((l.x + l.w + r.x) / 2 / CELL) * CELL;
+        pts.push([l.x + l.w, l.y + 34], [mid, l.y + 34], [mid, r.y + 34], [r.x, r.y + 34]);
       }
-      mesh.userData.floatSeed = Math.random() * Math.PI * 2;
-      mesh.userData.baseY = p[1];
-      group.add(mesh);
-      shapes.push(mesh);
-    });
-
-    const COUNT = 620;
-    const pGeo = new THREE.BufferGeometry();
-    const pPos = new Float32Array(COUNT * 3);
-    for (let i = 0; i < COUNT; i++) {
-      pPos[i * 3]     = (Math.random() - 0.5) * 38;
-      pPos[i * 3 + 1] = (Math.random() - 0.5) * 26;
-      pPos[i * 3 + 2] = (Math.random() - 0.5) * 22 - 8;
+      let len = 0;
+      const seg = [];
+      for (let i = 1; i < pts.length; i++) { const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); seg.push(d); len += d; }
+      return { pts, seg, len };
     }
-    pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-    const pMat = new THREE.PointsMaterial({ size: 0.032, transparent: true, opacity: 0.35, color: 0xb3a6ff, sizeAttenuation: true });
-    const points = new THREE.Points(pGeo, pMat);
-    scene.add(points);
+    function at(l, d) {
+      let i = 0;
+      while (i < l.seg.length - 1 && d > l.seg[i]) { d -= l.seg[i]; i++; }
+      const t = l.seg[i] ? Math.min(1, Math.max(0, d / l.seg[i])) : 0, p = l.pts[i], q = l.pts[i + 1];
+      return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+    }
 
-    let targetX = 0, targetY = 0, curX = 0, curY = 0, scrollY = 0;
-    window.addEventListener('pointermove', (e) => {
-      targetX = (e.clientX / window.innerWidth - 0.5) * 2;
-      targetY = (e.clientY / window.innerHeight - 0.5) * 2;
-    }, { passive: true });
-    window.addEventListener('scroll', () => { scrollY = window.scrollY; }, { passive: true });
-    window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
+    function build() {
+      const strip = host.querySelector('.logos');
+      W = root.clientWidth;
+      H = host.offsetHeight - (strip ? strip.offsetHeight : 0);
+      wide = W > 900;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.height = H + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      nodes = (wide ? WIDE : SMALL).map(([x, y, rows]) => ({
+        x: Math.round(x * W / CELL) * CELL, y: Math.round(y * H / CELL) * CELL + 10,
+        w: wide ? 112 : 84, rows, h: 20 + rows * 16, hit: 0, row: 0
+      }));
+      links = (wide ? LINKS_W : LINKS_S).map(([a, b]) => Object.assign(route(nodes[a], nodes[b]), { a, b }));
+      pulses = links.filter((l, i) => i % 2 === 0 || !wide).map((l, i) => ({ l, d: (i * 137) % l.len, v: 105 + (i % 3) * 30 }));
+    }
 
-    let running = true;
-    document.addEventListener('visibilitychange', () => { running = !document.hidden; });
-
-    const clock = new THREE.Clock();
-    (function animate() {
-      requestAnimationFrame(animate);
-      if (!running) return;
-      const t = clock.getElapsedTime();
-      curX += (targetX - curX) * 0.045;
-      curY += (targetY - curY) * 0.045;
-
-      shapes.forEach((m) => {
-        if (m.userData.sway) {
-          m.rotation.y = Math.sin(t * 0.35 + m.userData.floatSeed) * 0.45;
-          m.rotation.x = Math.sin(t * 0.27 + m.userData.floatSeed * 1.7) * 0.15;
-        } else {
-          m.rotation.x += m.userData.spin.x;
-          m.rotation.y += m.userData.spin.y;
-        }
-        m.position.y = m.userData.baseY + Math.sin(t * 0.55 + m.userData.floatSeed) * 0.5;
+    function draw(dt) {
+      ctx.clearRect(0, 0, W, H);
+      ctx.save();
+      ctx.translate(-px * 10, -py * 8);
+      const near = (x, y) => Math.max(0, 1 - Math.hypot(x - mx, y - my) / 260);
+      ctx.lineWidth = 1.25; ctx.lineJoin = 'round';
+      links.forEach((l) => {
+        const m = at(l, l.len / 2);
+        ctx.strokeStyle = `rgba(${LINE},${0.2 + near(m[0], m[1]) * 0.5})`;
+        ctx.beginPath();
+        ctx.moveTo(l.pts[0][0], l.pts[0][1]);
+        for (let i = 1; i < l.pts.length - 1; i++) ctx.arcTo(l.pts[i][0], l.pts[i][1], l.pts[i + 1][0], l.pts[i + 1][1], 8);
+        ctx.lineTo(l.pts[l.pts.length - 1][0], l.pts[l.pts.length - 1][1]);
+        ctx.stroke();
       });
+      nodes.forEach((n) => {
+        n.hit = Math.max(0, n.hit - dt * 1.1);
+        const g = near(n.x + n.w / 2, n.y + n.h / 2);
+        ctx.fillStyle = `rgba(17,26,46,0.85)`;
+        ctx.fillRect(n.x, n.y, n.w, n.h);
+        ctx.fillStyle = `rgba(${LINE},${0.2 + g * 0.35})`;
+        ctx.fillRect(n.x, n.y, n.w, 15);
+        if (n.hit > 0) { ctx.fillStyle = `rgba(${POP},${n.hit * 0.8})`; ctx.fillRect(n.x + 1, n.y + 17 + n.row * 16, n.w - 2, 15); }
+        ctx.fillStyle = `rgba(${LINE},${0.28 + g * 0.4})`;
+        for (let r = 0; r < n.rows; r++) {
+          ctx.fillRect(n.x + 9, n.y + 22 + r * 16, 5, 5);
+          ctx.fillRect(n.x + 22, n.y + 23 + r * 16, (n.w - 34) * (0.45 + ((r * 37 + n.x) % 50) / 100), 3);
+        }
+        ctx.strokeStyle = `rgba(${LINE},${0.3 + g * 0.5})`;
+        ctx.strokeRect(n.x, n.y, n.w, n.h);
+      });
+      pulses.forEach((p) => {
+        p.d += p.v * dt;
+        if (p.d >= p.l.len) {
+          const n = nodes[p.l.b]; n.hit = 1; n.row = Math.floor(Math.random() * n.rows);
+          // carry on along another line
+          p.l = links[Math.floor(Math.random() * links.length)]; p.d = 0;
+        }
+        for (let k = 0; k < 7; k++) {
+          const d = p.d - k * 5; if (d < 0) break;
+          const c = at(p.l, d);
+          ctx.fillStyle = `rgba(${POP},${0.95 - k * 0.13})`;
+          ctx.fillRect(c[0] - 2.5, c[1] - 2.5, 5, 5);
+        }
+      });
+      ctx.restore();
+      // quieten the drawing behind the text column
+      ctx.globalCompositeOperation = 'destination-out';
+      const f = ctx.createLinearGradient(0, 0, W, 0);
+      const quiet = wide ? 'rgba(0,0,0,0.75)' : 'rgba(0,0,0,0.85)';
+      f.addColorStop(0, quiet); f.addColorStop(wide ? 0.46 : 1, quiet);
+      if (wide) f.addColorStop(0.62, 'rgba(0,0,0,0)');
+      ctx.fillStyle = f; ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'source-over';
+    }
 
-      group.rotation.y = curX * 0.28;
-      group.rotation.x = curY * 0.18;
-      group.position.y = scrollY * 0.0018;
-      points.rotation.y = t * 0.018 + curX * 0.1;
-      points.rotation.x = curY * 0.06;
-      camera.position.x += (curX * 1.1 - camera.position.x) * 0.05;
-      camera.position.y += (-curY * 0.8 - camera.position.y) * 0.05;
-      camera.lookAt(0, 0, 0);
-      renderer.render(scene, camera);
-    })();
+    build(); draw(0);
     canvas.classList.add('ready');
-  }
-  // three.js is loaded only after the page is showing, so it never delays the content
-  if (!reduceMotion && document.getElementById('bg-canvas')) {
-    const loadThree = () => {
-      const tag = document.createElement('script');
-      tag.src = 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js';
-      tag.async = true;
-      tag.onload = initScene;
-      document.head.appendChild(tag);
-    };
-    if (document.readyState === 'complete') setTimeout(loadThree, 200);
-    else window.addEventListener('load', () => setTimeout(loadThree, 200));
-  }
+    let rt = 0;
+    const rebuild = () => { clearTimeout(rt); rt = setTimeout(() => { build(); draw(0); }, 120); };
+    window.addEventListener('resize', rebuild);
+    window.addEventListener('load', rebuild);
+    if (reduceMotion) return;
+
+    let tx = 0, ty = 0, last = 0, onScreen = true, raf = 0;
+    window.addEventListener('pointermove', (e) => {
+      mx = e.clientX; my = e.clientY + window.scrollY;
+      tx = e.clientX / window.innerWidth - 0.5; ty = e.clientY / window.innerHeight - 0.5;
+    }, { passive: true });
+    function frame(now) {
+      raf = 0;
+      if (!onScreen || document.hidden) { last = 0; return; }
+      const dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
+      last = now;
+      px += (tx - px) * 0.05; py += (ty - py) * 0.05;
+      draw(dt);
+      raf = requestAnimationFrame(frame);
+    }
+    const wake = () => { if (!raf) raf = requestAnimationFrame(frame); };
+    new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; if (onScreen) wake(); }).observe(host);
+    document.addEventListener('visibilitychange', wake);
+    wake();
+  })();
+
+  /* ========================================================
+     HERO STATS: three small tables wired in a loop around the
+     portrait. A pulse runs 1 → 2 → 3 → 1.
+     ======================================================== */
+  (function heroWires() {
+    const stage = document.querySelector('.hero-stage');
+    if (!stage) return;
+    const f = [1, 2, 3].map((n) => stage.querySelector('.hf-' + n));
+    if (f.some((x) => !x)) return;
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'hero-wires');
+    svg.setAttribute('aria-hidden', 'true');
+    const make = (cls) => { const p = document.createElementNS(NS, 'path'); p.setAttribute('class', cls); svg.appendChild(p); return p; };
+    const base = f.map(() => make('')), pulse = f.map(() => make('pulse'));
+    pulse.forEach((p, i) => { p.style.animationDelay = (i * 1.2) + 's'; });
+    stage.appendChild(svg);
+
+    function layout() {
+      const b = f.map((el) => ({ l: el.offsetLeft, t: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }));
+      const [a, c, d] = b, top = stage.offsetHeight * 0.06;
+      const ax = a.l + a.w * 0.6, cx = c.l + c.w * 0.5, dx = d.l + d.w * 0.5, dy = d.t + d.h * 0.5;
+      const mid = (a.t + a.h + d.t) / 2;
+      const D = [
+        `M${ax} ${a.t}V${top + 10}Q${ax} ${top} ${ax - 10} ${top}H${cx + 10}Q${cx} ${top} ${cx} ${top + 10}V${c.t}`,
+        `M${cx} ${c.t + c.h}V${dy - 10}Q${cx} ${dy} ${cx + 10} ${dy}H${d.l}`,
+        `M${dx} ${d.t}V${mid}H${ax}V${a.t + a.h}`
+      ];
+      D.forEach((path, i) => {
+        base[i].setAttribute('d', path); pulse[i].setAttribute('d', path);
+        pulse[i].style.setProperty('--len', Math.ceil(pulse[i].getTotalLength()));
+      });
+    }
+    layout();
+    window.addEventListener('resize', layout);
+    window.addEventListener('load', layout);
+    if (window.ResizeObserver) new ResizeObserver(layout).observe(stage);
+  })();
 
   /* ========================================================
      NAV: drawer, scroll state, active link, back-to-top
@@ -329,7 +331,23 @@
   progress.setAttribute('aria-hidden', 'true');
   document.body.prepend(progress);
 
-  let ticking = false;
+  // one marker that slides between the nav links
+  const pill = document.querySelector('.nav-pill');
+  let ind = null, indFor;
+  if (pill) { ind = document.createElement('span'); ind.className = 'nav-ind'; ind.setAttribute('aria-hidden', 'true'); pill.appendChild(ind); }
+  function moveInd(force) {
+    if (!ind) return;
+    const a = pill.querySelector('a.active') || null;
+    if (a === indFor && !force) return;
+    indFor = a;
+    ind.style.opacity = a ? 1 : 0;
+    if (a) { ind.style.width = (a.offsetWidth - 30) + 'px'; ind.style.transform = `translateX(${a.offsetLeft + 15}px)`; }
+  }
+  window.addEventListener('resize', () => moveInd(true));
+  window.addEventListener('load', () => moveInd(true));
+
+  let ticking = false, lastTop = 0, goingUp = false;
+  const contactEl = document.getElementById('contact');
   function onScroll() {
     const y = window.scrollY;
     const max = document.documentElement.scrollHeight - window.innerHeight;
@@ -337,12 +355,18 @@
     progress.style.transform = `scaleX(${p.toFixed(4)})`;
     if (btt) btt.style.setProperty('--p', p.toFixed(4));
     if (navbar) navbar.classList.toggle('scrolled', y > 30);
-    if (btt) btt.classList.toggle('show', y > 600);
+    // on phones it only appears while scrolling up, so it never sits on text you are reading
+    const small = window.innerWidth <= 640;
+    if (y !== lastTop) { goingUp = y < lastTop; lastTop = y; }
+    const atForm = small && contactEl && contactEl.getBoundingClientRect().top < window.innerHeight * 0.6;
+    if (btt) btt.classList.toggle('show', y > 600 && (!small || (goingUp && !atForm)));
 
     let current = '';
     // getBoundingClientRect, not offsetTop: sections inside the sheet are offset from the sheet
     sections.forEach((s) => { if (s.getBoundingClientRect().top <= 140) current = s.id; });
-    navLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + current));
+    // on projects.html the active link is set in the markup
+    if (navLinks.length && navLinks[0].getAttribute('href')[0] === '#') navLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + current));
+    moveInd();
     ticking = false;
   }
   window.addEventListener('scroll', () => {
@@ -358,31 +382,118 @@
       const t = document.querySelector(href);
       if (!t) return;
       e.preventDefault();
-      window.scrollTo({ top: t.getBoundingClientRect().top + window.scrollY - 70, behavior: reduceMotion ? 'auto' : 'smooth' });
+      const gap = parseFloat(getComputedStyle(t).scrollMarginTop) || 0;
+      window.scrollTo({ top: t.getBoundingClientRect().top + window.scrollY - gap, behavior: reduceMotion ? 'auto' : 'smooth' });
     });
   });
 
   /* ========================================================
-     HERO: word-by-word title + staggered entrance
+     LETTER SPLITTING (words stay whole, letters animate)
+     ======================================================== */
+  function splitInto(el, text, start) {
+    let n = start || 0;
+    text.trim().split(/\s+/).forEach((word, wi) => {
+      if (wi) el.appendChild(document.createTextNode(' '));
+      const w = document.createElement('span');
+      w.className = 'w'; w.setAttribute('aria-hidden', 'true');
+      [...word].forEach((ch) => {
+        const c = document.createElement('span');
+        c.className = 'c'; c.textContent = ch; c.style.setProperty('--c', n++);
+        w.appendChild(c);
+      });
+      el.appendChild(w);
+    });
+    return n;
+  }
+
+  // section headings: letters open from condensed to wide on reveal
+  const secTitles = [...document.querySelectorAll('.sec-title.reveal')];
+  secTitles.forEach((h) => {
+    const text = h.textContent.trim();
+    h.setAttribute('aria-label', text);
+    h.textContent = '';
+    splitInto(h, text);
+  });
+  // hold the final height so a heading that wraps when wide never pushes the page down
+  function holdTitles() {
+    secTitles.forEach((h) => {
+      const was = h.classList.contains('in');
+      h.style.minHeight = '';
+      h.classList.add('measuring', 'in');
+      h.style.minHeight = h.offsetHeight + 'px';
+      if (!was) { h.classList.remove('in'); void h.offsetHeight; }
+      h.classList.remove('measuring');
+    });
+  }
+  holdTitles();
+  window.addEventListener('resize', holdTitles);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(holdTitles);
+
+  /* ========================================================
+     HERO: the name widens in letter by letter, then its letters
+     swell toward the cursor (Archivo's width + weight axes)
      ======================================================== */
   (function heroIntro() {
     const title = document.querySelector('[data-split]');
     if (title) {
-      const words = title.textContent.trim().split(/\s+/);
-      title.setAttribute('aria-label', title.textContent.trim());
-      title.innerHTML = words.map((w, i) =>
-        `<span class="w" aria-hidden="true"><span style="transition-delay:${(0.05 + i * 0.045).toFixed(2)}s">${w.replace(/</g, '&lt;')}</span></span>`
-      ).join(' ');
+      const text = title.textContent.trim();
+      title.setAttribute('aria-label', text);
+      title.classList.add('split');
+      title.textContent = '';
+      const cut = text.indexOf(',') + 1 || text.length;
+      const name = document.createElement('span');
+      name.className = 'ht-name';
+      const n = splitInto(name, text.slice(0, cut));
+      title.appendChild(name);
+      if (cut < text.length) {
+        const role = document.createElement('span');
+        role.className = 'ht-role appear';
+        role.setAttribute('aria-hidden', 'true');
+        role.textContent = text.slice(cut).trim();
+        title.appendChild(document.createTextNode(' '));
+        title.appendChild(role);
+      }
+      if (!reduceMotion) {
+        const REST = 108, WGHT = 800;
+        const ls = [...name.querySelectorAll('.c')].map((el, i) => ({ el, w: 88, g: 600, at: i * 22, x: 0, y: 0 }));
+        const paint = (l) => { l.el.style.fontVariationSettings = `"wdth" ${l.w.toFixed(1)}, "wght" ${l.g.toFixed(0)}`; };
+        ls.forEach(paint);
+        let cx = -9999, cy = -9999, raf = 0;
+        let t0 = 0;
+        const step = (now) => {
+          raf = 0;
+          let busy = false;
+          ls.forEach((l) => { const r = l.el.getBoundingClientRect(); l.x = r.left + r.width / 2; l.y = r.top + r.height / 2; });
+          ls.forEach((l) => {
+            const go = now - t0 > l.at;
+            const k = go ? Math.max(0, 1 - Math.hypot(l.x - cx, (l.y - cy) * 1.2) / 210) : 0;
+            const tw = go ? REST + k * (125 - REST) : 88, tg = go ? WGHT + k * 100 : 600;
+            l.w += (tw - l.w) * 0.12; l.g += (tg - l.g) * 0.12;
+            if (!go || Math.abs(tw - l.w) > 0.15 || Math.abs(tg - l.g) > 1) busy = true;
+            paint(l);
+          });
+          if (busy) raf = requestAnimationFrame(step);
+        };
+        const wake = () => { if (t0 && !raf) raf = requestAnimationFrame(step); };
+        // wait briefly for the real font, so the name never jumps from the fallback
+        name.style.opacity = 0;
+        const begin = () => { if (t0) return; t0 = performance.now(); name.style.opacity = ''; wake(); };
+        setTimeout(begin, 400);
+        if (document.fonts && document.fonts.load) document.fonts.load('800 1em Archivo').then(begin, begin); else begin();
+        if (window.matchMedia('(hover: hover)').matches) {
+          const area = title.closest('.hero, .page-hero') || title;
+          area.addEventListener('pointermove', (e) => { cx = e.clientX; cy = e.clientY; wake(); }, { passive: true });
+          area.addEventListener('pointerleave', () => { cx = cy = -9999; wake(); });
+        }
+      }
     }
     const appear = [...document.querySelectorAll('.appear')];
-    const wordCount = title ? title.querySelectorAll('.w').length : 0;
-    const base = 0.15 + wordCount * 0.045;
+    const base = 0.05;
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (title) title.classList.add('in');
       appear.forEach((el, i) => {
         // anything inside the hero follows the title; the rest is handled by the reveal observer
         if (el.closest('.hero') || el.closest('.page-hero') || el.closest('.nf')) {
-          el.style.transitionDelay = (el.closest('.logos') ? 0 : base + i * 0.06).toFixed(2) + 's';
+          el.style.transitionDelay = (el.closest('.logos') ? 0 : el.matches('.hero-stage, .hero-actions') ? 0.05 : base + i * 0.04).toFixed(2) + 's';
           if (!el.closest('.logos')) el.classList.add('in');
         }
       });
@@ -397,10 +508,14 @@
       if (!entry.isIntersecting) return;
       entry.target.classList.add('in');
       revealObserver.unobserve(entry.target);
+      // the stagger is only for the entrance, not for later hovers
+      setTimeout(() => { entry.target.style.transitionDelay = ''; }, 1800);
     });
   }, { threshold: 0.1, rootMargin: '0px 0px -50px 0px' });
 
   // stagger siblings that enter together
+  document.querySelectorAll('.pills').forEach((ul) => [...ul.children].forEach((li, i) => li.style.setProperty('--n', i)));
+  document.querySelectorAll('.contact-title').forEach((el) => revealObserver.observe(el));
   document.querySelectorAll('.reveal, .logos .appear').forEach((el) => {
     const sibs = el.parentElement ? [...el.parentElement.children].filter((c) => c.classList.contains('reveal')) : [];
     const idx = Math.max(0, sibs.indexOf(el));
@@ -436,6 +551,20 @@
     });
   }, { threshold: 0.6 });
   document.querySelectorAll('.edu-bar i[data-pct]').forEach((b) => barObserver.observe(b));
+
+  /* ========================================================
+     CURSOR LIGHT on card borders
+     ======================================================== */
+  if (!reduceMotion && window.matchMedia('(hover: hover)').matches) {
+    document.querySelectorAll('.skill-group, .edu-card, .xp-card').forEach((el) => el.classList.add('lit-card'));
+    document.addEventListener('pointermove', (e) => {
+      const card = e.target.closest && e.target.closest('.lit-card');
+      if (!card) return;
+      const r = card.getBoundingClientRect();
+      card.style.setProperty('--mx', (e.clientX - r.left).toFixed(0) + 'px');
+      card.style.setProperty('--my', (e.clientY - r.top).toFixed(0) + 'px');
+    }, { passive: true });
+  }
 
   /* ========================================================
      SCRUB TEXT: words light up as the paragraph scrolls by
@@ -537,7 +666,7 @@
       if (label) label.textContent = `Step ${cur + 1} : ${btns[cur].dataset.name}`;
       if (focus) btns[cur].focus();
     }
-    function stop() { touched = true; clearInterval(timer); }
+    function stop() { touched = true; clearInterval(timer); wrap.classList.remove('auto'); }
 
     btns.forEach((b, i) => {
       b.addEventListener('click', () => { stop(); go(i); });
@@ -550,11 +679,21 @@
     go(0);
 
     if (!reduceMotion) {
-      // only auto-advance while the stepper is on screen
-      new IntersectionObserver(([e]) => {
+      // only auto-advance while the stepper is on screen and nobody is reading or using it
+      let visible = false, held = false;
+      const sync = () => {
         clearInterval(timer);
-        if (e.isIntersecting && !touched) timer = setInterval(() => go(cur + 1), 4500);
+        const run = visible && !held && !touched;
+        wrap.classList.toggle('auto', run);
+        if (run) timer = setInterval(() => go(cur + 1), 4500);
+      };
+      new IntersectionObserver(([e]) => {
+        visible = e.isIntersecting; sync();
       }, { threshold: 0.4 }).observe(wrap);
+      wrap.addEventListener('pointerenter', () => { held = true; sync(); });
+      wrap.addEventListener('pointerleave', () => { held = false; sync(); });
+      wrap.addEventListener('focusin', () => { held = true; sync(); });
+      wrap.addEventListener('focusout', () => { held = false; sync(); });
     }
   })();
 
@@ -565,6 +704,18 @@
     const clone = track.innerHTML;
     track.insertAdjacentHTML('beforeend', clone);
     [...track.children].slice(track.children.length / 2).forEach((c) => c.setAttribute('aria-hidden', 'true'));
+
+    // the strip speeds up with your scrolling, then settles
+    const anim = !reduceMotion && track.getAnimations ? track.getAnimations()[0] : null;
+    if (!anim) return;
+    let lastY = window.scrollY, rate = 1, raf = 0;
+    const ease = () => {
+      const v = Math.abs(window.scrollY - lastY); lastY = window.scrollY;
+      rate += (1 + Math.min(v * 0.12, 7) - rate) * 0.12;
+      anim.playbackRate = rate;
+      raf = rate > 1.02 || v ? requestAnimationFrame(ease) : 0;
+    };
+    window.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(ease); }, { passive: true });
   });
 
   /* ========================================================
@@ -593,6 +744,13 @@
       result.textContent = visible === total ? `Showing all ${total} projects`
         : `Showing ${visible} of ${total} projects` + (term ? ` for “${term}”` : '');
     }
+    const home = document.querySelector('[data-layout="stack"]');
+    const count = document.getElementById('projCount');
+    if (home && count) count.textContent = `Showing ${visible} of ${DATA.length} projects`;
+    [...document.querySelectorAll('[data-projects] .proj-card:not(.hide)')].forEach((card, i) => card.style.setProperty('--i', i));
+    if (home) home.scrollLeft = 0;
+    const grid = document.querySelector('.proj-grid');
+    if (grid) grid.classList.toggle('is-all', visible === grid.children.length);
     if (searchWrap) searchWrap.classList.toggle('filled', term.length > 0);
 
     const list = document.querySelector('[data-layout="stack"]');
@@ -616,8 +774,20 @@
     applyFilters();
   }
 
+  // in the archive grid, cards glide to their new places when the filter changes
+  function switchCategory(cat) {
+    const grid = document.querySelector('.proj-grid[data-projects]');
+    if (!canVT || !grid) { selectCategory(cat); return; }
+    const cards = [...grid.children];
+    const name = (on) => cards.forEach((c) => { c.style.viewTransitionName = on ? 'card-' + c.dataset.key : ''; });
+    name(true);
+    const vt = document.startViewTransition(() => { selectCategory(cat); cards.forEach((c) => c.classList.add('in')); });
+    vt.ready.catch(() => {});
+    vt.finished.catch(() => {}).then(() => name(false));
+  }
+
   projTabs.forEach((btn) => btn.addEventListener('click', () => {
-    selectCategory(btn.dataset.cat);
+    switchCategory(btn.dataset.cat);
     // keep the chosen chip in view when the chip row scrolls sideways on phones
     btn.scrollIntoView({ block: 'nearest', inline: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
   }));
@@ -720,10 +890,36 @@
   const modalIcon = document.getElementById('modalIcon');
   let lastFocused = null;
 
-  function openModal(key) {
+  // the project's screenshot heads the detail view
+  const cover = document.createElement('div');
+  cover.className = 'modal-cover';
+  cover.innerHTML = '<img alt=""/>';
+  if (modalIcon) modalIcon.parentNode.insertBefore(cover, modalIcon);
+
+  // where supported, the card's screenshot grows into the detail view
+  function openModal(key, card) {
+    const pv = card && card.querySelector('.pv.has-img');
+    if (!canVT || !pv || !PROJECTS[key]) { showModal(key); return; }
+    pv.style.viewTransitionName = 'cover';
+    const panel = modalRoot.querySelector('.modal-panel');
+    const vt = document.startViewTransition(() => {
+      pv.style.viewTransitionName = '';
+      cover.style.viewTransitionName = 'cover';
+      panel.style.transition = 'none';
+      showModal(key);
+    });
+    vt.ready.catch(() => {});
+    vt.finished.catch(() => {}).then(() => { cover.style.viewTransitionName = ''; panel.style.transition = ''; });
+  }
+
+  function showModal(key) {
     const p = PROJECTS[key];
     if (!p || !modalRoot) return;
     lastFocused = document.activeElement;
+    cover.style.display = p.img ? '' : 'none';
+    if (p.img) cover.firstChild.src = p.img;
+    modalIcon.style.marginTop = p.img ? '' : '1.6rem';
+    modalRoot.querySelector('.modal-panel').scrollTop = 0;
 
     modalIcon.className = 'modal-icon ' + p.tone;
     modalIcon.innerHTML = `<i class="fas ${p.icon}"></i>`;
@@ -785,14 +981,14 @@
     const link = e.target.closest('a');
     if (link && !link.hasAttribute('data-noopen')) return;
     if (link) e.preventDefault();
-    openModal(card.dataset.key);
+    openModal(card.dataset.key, card);
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     const card = e.target.closest && e.target.closest('.proj-card');
     if (!card || card !== e.target) return;
     e.preventDefault();
-    openModal(card.dataset.key);
+    openModal(card.dataset.key, card);
   });
 
   (function openFromHash() {
